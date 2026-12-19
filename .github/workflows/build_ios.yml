@@ -1,0 +1,96 @@
+name: Build iOS IPA (unsigned)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    name: Build unsigned IPA on macOS
+    runs-on: macos-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Fix repository layout
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+
+          if [ ! -f project.yml ]; then
+            found="$(find . -maxdepth 3 -name project.yml -not -path './.git/*' -not -path './build/*' | head -n 1 || true)"
+            if [ -n "$found" ]; then
+              dir="$(dirname "$found")"
+              echo "Project found in $dir — moving files to repository root"
+              mv "$dir"/* . || true
+            fi
+          fi
+
+          if [ ! -d IPhoneToAndroid ]; then
+            mkdir -p IPhoneToAndroid
+            for f in *.swift; do mv "$f" IPhoneToAndroid/; done
+            if [ -d Assets.xcassets ]; then mv Assets.xcassets IPhoneToAndroid/; fi
+          fi
+
+          if [ ! -f project.yml ] || [ ! -d IPhoneToAndroid ]; then
+            echo "ERROR: нет исходников. Нужны project.yml и папка IPhoneToAndroid/"
+            ls -la
+            exit 1
+          fi
+
+          echo "Layout OK:"
+          ls -la
+          find IPhoneToAndroid -maxdepth 3 -type f | sort
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build archive (unsigned)
+        run: |
+          xcodebuild \
+            -project IPhoneToAndroid.xcodeproj \
+            -scheme IPhoneToAndroid \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/IPhoneToAndroid.xcarchive \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R build/IPhoneToAndroid.xcarchive/Products/Applications/IPhoneToAndroid.app build/Payload/
+          cd build
+          zip -r IPhoneToAndroid-unsigned.ipa Payload
+          ls -lh IPhoneToAndroid-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IPhoneToAndroid-ipa
+          path: build/IPhoneToAndroid-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Attach IPA to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/IPhoneToAndroid-unsigned.ipa
+          generate_release_notes: true
